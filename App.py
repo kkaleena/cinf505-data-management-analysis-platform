@@ -1,9 +1,10 @@
 import io
 import pandas as pd
 import streamlit as st
-#import Db
+import Db
 import Data_ops as ops
-# import Charts
+from Charts import make_chart, CHART_TYPES
+from Data_ops import filter_data
 
 st.set_page_config(page_title="Data Workbench", layout="wide")
 
@@ -36,7 +37,7 @@ def load_into_session(name, df):
 # ============================ 1. IMPORT ============================
 if page == PAGES[0]:
     st.title("Import your data")
-    InputFile = st.file_InputFileloader("Choose a CSV or Excel (.xlsx) file", type=None)
+    InputFile = st.file_uploader("Choose a CSV or Excel (.xlsx) file", type=None)
     if InputFile is not None:
         # Input the data to database file
         try:
@@ -57,7 +58,7 @@ if page == PAGES[0]:
             st.success(f"Opened '{choice}'.")
     if st.session_state.working is not None:
         st.subheader("Preview")
-        st.dataframe(st.session_state.working.head(100), use_container_width=True)
+        st.dataframe(st.session_state.working.head(100))
 
 # REMINDER: add save_dataset, list_datasets & load_dataset in Db file
 
@@ -102,7 +103,7 @@ elif page == PAGES[1]:
     # 4. Show results
     # Compare the filtered row count to the full dataset
     st.caption(f"Showing {len(view)} of {len(df)} rows")
-    st.dataframe(view, use_container_width=True)
+    st.dataframe(view)
 
     # 5. keep te result (optional)
     # Students could use it in other pages
@@ -112,7 +113,155 @@ elif page == PAGES[1]:
         st.success("Working data updated (original is untouched).")
 
 # ============================ 3. CHECK DATA ============================
+elif page == PAGES[2]:
+    st.title("Check data quality")
+    df = need_data()
+    # This only FINDS problems. It never changes the data.
+    report = ops.check_quality(df)
+
+    st.subheader("Missing values")
+    if len(report["missing"]):
+        st.dataframe(report["missing"])
+    else:
+        st.success("No missing values.")
+
+    st.subheader("Duplicate rows")
+    if len(report["duplicates"]):
+        st.warning(f"{len(report['duplicates'])} duplicate rows found.")
+        st.dataframe(report["duplicates"])
+    else:
+        st.success("No duplicate rows.")
+
+    st.subheader("Inconsistent text")
+    if len(report["inconsistent"]):
+        st.dataframe(report["inconsistent"])
+    else:
+        st.success("No inconsistent text.")
+
 # ============================ 4. CLEAN DATA ============================
+elif page == PAGES[3]:
+    st.title("Clean data")
+    df = need_data()
+    st.caption("Fixes are applied to a copy. Your original upload is never changed.")
+
+    # Show the message saved before the page reloaded
+    if st.session_state.get("msg"):
+        st.success(st.session_state.pop("msg"))
+
+    # --- Duplicates ---
+    st.subheader("Duplicates")
+    if st.button("Remove duplicate rows"):
+        st.session_state.working = ops.remove_duplicates(df)
+        st.session_state.msg = "Duplicate rows removed."
+        st.rerun()
+
+    # --- Missing values ---
+    st.subheader("Missing values")
+    miss_cols = [c for c in df.columns if df[c].isna().any()]
+    if miss_cols:
+        col = st.selectbox("Column", miss_cols)
+        methods = ["Remove rows", "Fill with most common values", "Fill with custom value"]
+        if pd.api.types.is_numeric_dtype(df[col]):
+            methods = ["Fill with mean", "Fill with median"] + methods
+        method = st.selectbox("How to fix", methods)
+        custom = st.text_input("Custom value") if method == "Fill with custom value" else None
+        if st.button("Apply missing-value fix"):
+            try:
+                st.session_state.working = ops.handle_missing(df, col, method, custom)
+                st.session_state.msg = f"Fixed missing values in '{col}'."
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+    else:
+        st.success("No missing values.")
+
+    # --- Inconsistent text ---
+    st.subheader("Inconsistent text")
+    text_cols = list(df.select_dtypes(include=["object", "string"]).columns)
+    if text_cols:
+        tcol = st.selectbox("Text column", text_cols)
+        case = st.selectbox("Make text", ["lower", "upper", "title"])
+        if st.button("Standardize text"):
+            st.session_state.working = ops.standardize(df, tcol, case)
+            st.session_state.msg = f"Standardized '{tcol}'."
+            st.rerun()
+
+    # --- Reset / save ---
+    c1, c2 = st.columns(2)
+    if c1.button("Reset to original"):
+        st.session_state.working = st.session_state.original.copy()
+        st.session_state.msg = "Working data reset to the original."
+        st.rerun()
+    if c2.button("Save cleaned copy to database"):
+        Db.save_dataset(f"{st.session_state.name}_cleaned", st.session_state.working)
+        st.success("Saved.")
+
+    st.subheader("Preview")
+    st.dataframe(st.session_state.working.head(100))
+
 # ============================ 5. ANALYZE ============================
+elif page == PAGES[4]:
+    st.title("Analyze data")
+    df = need_data()
+    num = list(df.select_dtypes(include="number").columns)
+    kind = st.selectbox("Analysis", ["Summary statistics", "Correlation", "Group comparison"])
+    result = None
+    if kind in ("Summary statistics", "Correlation"):
+        chosen = st.multiselect("Number columns", num, default=num)
+        if chosen:
+            if kind == "Summary statistics":
+                result = ops.summary_stats(df, chosen)
+            else:
+                result = ops.correlation(df, chosen).reset_index()
+    else:
+        if not num:
+            st.warning("No number columns available.")
+        else:
+            g = st.selectbox("Group by", list(df.columns))
+            v = st.selectbox("Compare this number", num)
+            s = st.selectbox("Statistic", ["mean", "median", "sum", "count", "min", "max"])
+            result = ops.group_comparison(df, g, v, s)
+    if result is not None:
+        st.dataframe(result)
+        st.session_state.last_result = result   # so it can be exported later
+
 # ============================ 6. CHARTS ============================
+elif page == PAGES[5]:
+    st.title("Create a chart")
+    df = need_data()
+    num = list(df.select_dtypes(include="number").columns)
+    kind = st.selectbox("Chart type", CHART_TYPES)
+    x = st.selectbox("Variable" if kind == "Histogram" else "X variable",
+                     num if kind == "Histogram" else list(df.columns))
+    y = None
+    if kind in ("Line", "Scatter"):
+        y = st.selectbox("Y variable", num)
+    elif kind in ("Bar", "Box Plot"):
+        pick = st.selectbox("Y variable (optional)", ["(none)"] + num)
+        y = None if pick == "(none)" else pick
+    title = st.text_input("Chart title", f"{kind} chart")
+    if st.button("Draw chart", type="primary"):
+        try:
+            st.pyplot(make_chart(df, kind, x, y, title))
+        except Exception as e:
+            st.error(f"Could not draw this chart with those variables ({e}).")
+
 # ============================ 7. EXPORT ============================
+elif page == PAGES[6]:
+    st.title("Export")
+    df = need_data()
+    source = st.radio("What to export", ["Cleaned data", "Last analysis result"])
+    data = df if source == "Cleaned data" else st.session_state.last_result
+    if data is None:
+        st.info("Run an analysis first (step 5).")
+    else:
+        fmt = st.radio("Format", ["CSV", "Excel (.xlsx)"], horizontal=True)
+        base = st.session_state.name or "export"
+        if fmt == "CSV":
+            st.download_button("Download", data.to_csv(index=False).encode("utf-8"),
+                               f"{base}.csv", "text/csv")
+        else:
+            buf = io.BytesIO()
+            data.to_excel(buf, index=False)
+            st.download_button("Download", buf.getvalue(), f"{base}.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
