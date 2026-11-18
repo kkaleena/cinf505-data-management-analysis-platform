@@ -1,7 +1,7 @@
 import os
 import re
 import pandas as pd
-from sqlalchemy import create_engine, text # engine = connection; text = raw SQL
+from sqlalchemy import create_engine, text  # engine = connection; text = raw SQL
 
 # The SQLite file will be saves inside this folder
 os.makedirs("data", exist_ok=True)
