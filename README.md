@@ -20,3 +20,6 @@ Python files:
 - Data ops
 - Db
 - Charts
+
+Command to run the program in VSC:
+python -m streamlit run App.py
