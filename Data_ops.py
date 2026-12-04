@@ -1,4 +1,5 @@
 import pandas as pd
+import io   # used to build the CSV / Excel download files in memory
 
 # store the main functions: import, filter, quality check, cleaning, and analysis
 MAX_ROWS = 100_000
@@ -18,6 +19,17 @@ def read_file(uploaded) -> pd.DataFrame:
             raise ValueError("Invalid file type, try .csv or .xlsx")
     except pd.errors.EmptyDataError:
         raise ValueError("The file is empty")
+    # These must stay ABOVE "except ValueError", because both errors are kinds of ValueError.
+    except UnicodeDecodeError:
+        # the file is not text, or not saved as UTF-8
+        raise ValueError("The file could not be read. Try saving it as CSV (UTF-8) and upload it again")
+    except pd.errors.ParserError:
+        # a broken CSV, for example rows with different numbers of columns
+        raise ValueError("The file could not be read. Check that every row has the same number of columns")
+    except ImportError:
+        # reading .xlsx files needs the openpyxl library
+        # ask user to install to support this function
+        raise ValueError("Reading Excel files needs the openpyxl library. Install it with: pip install openpyxl")
     except ValueError:
         raise
     except Exception:
@@ -148,7 +160,7 @@ def standardize(df,column,case="lower"):
 # Analyze data ---> FR11
 def summary_stats(df,columns):
     # find count, mean, std, min, quartile, and max for each chosen column
-    # ???Add Min???
+    # describe() returns count, mean, std, min, 25%, 50%, 75% and max
     return df[columns].describe().T.reset_index().rename(columns={"index":"Variable"})
 
 def correlation(df,columns):
@@ -163,5 +175,53 @@ def group_comparison(df, group_col,value_col,stat = "mean"):
     return out
 
 
+# =====================================================================
+# New analysis options
+# =====================================================================
+def frequency_table(df, column):
+    # count how many times each value appears in a column, and the percent of all rows
+    counts = df[column].value_counts(dropna=False)
+    out = counts.rename("Count").reset_index()
+    out.columns = [column, "Count"]
+    out["Percent"] = (out["Count"] / len(df) * 100).round(1)
+    return out
 
+def find_outliers(df, column):
+    # Find unusual values with the IQR rule (the same rule a box plot uses)
+    # A value is an outlier if it is below Q1 - 1.5 x IQR or above Q3 + 1.5 x IQR
+    # Returns the outlier rows plus the lower and upper limits, so the app can explain them
+    q1 = df[column].quantile(0.25)
+    q3 = df[column].quantile(0.75)
+    iqr = q3 - q1
+    low = q1 - 1.5 * iqr
+    high = q3 + 1.5 * iqr
+    rows = df[(df[column] < low) | (df[column] > high)]
+    return rows, low, high
+
+
+# =====================================================================
+# Export (FR13)
+# The code that builds the files used to sit inside App.py. It is now here
+# so it can be tested without opening the browser.
+# =====================================================================
+def to_csv_bytes(df):
+    # "utf-8-sig" adds a small marker at the start of the file, so Excel shows
+    # accents and special characters correctly when the CSV is opened in Excel
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+def to_excel_bytes(df, sheet_name="Data"):
+    # Build an .xlsx file in memory and return it as bytes
+    # Raises ValueError with a plain message, so the app can show it instead of crashing
+    try:
+        import openpyxl   # pandas needs this library to write .xlsx files
+    except ImportError:
+        raise ValueError("Excel export needs the openpyxl library. Install it with: pip install openpyxl")
+    buf = io.BytesIO()
+    try:
+        # the "with" block saves the file when it ends, so getvalue() below has the full file
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name=sheet_name)
+    except Exception as e:
+        raise ValueError(f"The Excel file could not be created ({e}). Try exporting as CSV instead")
+    return buf.getvalue()
 
